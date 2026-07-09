@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git -C /Users/leif/src/leriksen/git-prune ls-files)",
+      "Bash(git add *)",
+      "Bash(git commit -m 'Skip origin/HEAD pseudo-ref in branch prune list *)",
+      "Bash(git push *)"
+    ]
+  }
+}
