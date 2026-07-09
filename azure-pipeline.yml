@@ -1,0 +1,89 @@
+steps:
+  - script: |
+      #!/usr/bin/env bash
+      #
+      # prune-merged-remote-branches.sh
+      # Find remote branches that are 0 commits ahead of the default branch
+      # (never-committed branches AND fully-merged stale branches) and optionally
+      # delete them from the remote.
+      #
+      # Usage:
+      #   ./prune-merged-remote-branches.sh              # dry run: just list them
+      #   ./prune-merged-remote-branches.sh --delete     # delete (asks to confirm)
+      #   ./prune-merged-remote-branches.sh --delete -y  # delete without prompting
+      #   REMOTE=upstream ./prune-merged-remote-branches.sh   # target a different remote
+
+      set -euo pipefail
+
+      REMOTE="${REMOTE:-origin}"
+      DO_DELETE=false
+      ASSUME_YES=false
+
+      for arg in "$@"; do
+        case "$arg" in
+          --delete) DO_DELETE=true ;;
+          -y|--yes) ASSUME_YES=true ;;
+          *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+        esac
+      done
+
+      # Must be inside a git repo
+      git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+        echo "Error: not inside a git repository." >&2; exit 1
+      }
+
+      echo "Fetching and pruning '$REMOTE'..."
+      git fetch --prune "$REMOTE"
+
+      # Resolve the remote's default branch (e.g. main / master)
+      if ! git symbolic-ref --quiet "refs/remotes/$REMOTE/HEAD" >/dev/null 2>&1; then
+        git remote set-head "$REMOTE" --auto >/dev/null 2>&1 || true
+      fi
+      default="$(git symbolic-ref --quiet "refs/remotes/$REMOTE/HEAD" 2>/dev/null \
+                | sed "s@^refs/remotes/$REMOTE/@@")" || true
+
+      if [ -z "${default:-}" ]; then
+        echo "Error: could not determine default branch for '$REMOTE'." >&2
+        echo "Set it once with: git remote set-head $REMOTE --auto" >&2
+        exit 1
+      fi
+      echo "Default branch: $REMOTE/$default"
+      echo
+
+      # Collect branches that are 0 commits ahead of the default branch
+      candidates=()
+      while IFS= read -r ref; do
+        [ "$ref" = "$REMOTE/$default" ] && continue
+        [ "$ref" = "$REMOTE/HEAD" ] && continue
+        ahead="$(git rev-list --count "$REMOTE/$default..$ref")"
+        if [ "$ahead" -eq 0 ]; then
+          candidates+=("${ref#"$REMOTE/"}")   # strip "origin/" -> bare branch name
+        fi
+      done < <(git for-each-ref --format='%(refname:short)' "refs/remotes/$REMOTE")
+
+      if [ "${#candidates[@]}" -eq 0 ]; then
+        echo "No branches are 0 commits ahead of $REMOTE/$default. Nothing to do."
+        exit 0
+      fi
+
+      echo "Branches on '$REMOTE' with 0 commits ahead of $default (${#candidates[@]}):"
+      printf '  %s\n' "${candidates[@]}"
+      echo
+
+      if [ "$DO_DELETE" != true ]; then
+        echo "Dry run. Re-run with --delete to remove these from '$REMOTE'."
+        exit 0
+      fi
+
+      if [ "$ASSUME_YES" != true ]; then
+        read -r -p "Delete these ${#candidates[@]} branches from '$REMOTE'? [y/N] " reply
+        case "$reply" in
+          [yY]|[yY][eE][sS]) ;;
+          *) echo "Aborted."; exit 0 ;;
+        esac
+      fi
+
+      # Delete in one push call
+      git push "$REMOTE" --delete "${candidates[@]}"
+      echo "Done."
+    displayName: 'Prune merged remote branches'
